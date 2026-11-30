@@ -1,6 +1,6 @@
 # Rocket Flight Simulator (MATLAB)
 
-A rocket flight simulator and flight-computer prototype in MATLAB: physics validated against OpenRocket (apogee within 0.02% with Mach-dependent drag), simulated sensors with a Kalman filter that detects apogee 0.05 s after it happens, and protection against transonic barometer errors.
+A rocket flight simulator and flight-computer prototype in MATLAB: physics validated against OpenRocket (apogee within 0.02% with Mach-dependent drag), simulated sensors with a Kalman filter, protection against transonic barometer errors, and a closed-loop airbrake controller tested over 200 Monte Carlo flights.
 
 ![MATLAB vs OpenRocket](comparison.png)
 
