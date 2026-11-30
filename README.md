@@ -46,7 +46,7 @@ D = ½ · ρ(h) · v² · Cd · A
 1. Put all files in the same MATLAB folder.
 2. Run `rocket_sim_phase1`.
 3. Run `compare_openrocket` to see the validation plot and table.
-4. 4. Run `rocket_sim_phase1c` for the Mach-dependent version, or `rocket_phase2_kalman` for the sensor + Kalman filter demo (it runs Phase 1c itself).
+4. Run `rocket_sim_phase1c` for the Mach-dependent version, or `rocket_phase2_kalman` for the sensor + Kalman filter demo (it runs Phase 1c itself).
 
 To try a different motor, download its `.eng` file and change the `readEng(...)` line. To match a different rocket, edit `rocket.m_dry`, `rocket.d` and `rocket.Cd`.
 
