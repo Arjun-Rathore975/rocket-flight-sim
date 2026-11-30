@@ -1,48 +1,63 @@
-# MNIST Neural Network from Scratch
+# Rocket Flight Simulator (MATLAB)
 
-A handwritten digit classifier built using only **NumPy** — no TensorFlow, no PyTorch. Every part of the network (forward propagation, backpropagation, gradient descent) is implemented by hand to understand how neural networks actually learn.
+A 1-DOF flight simulator for a high-power model rocket, written from scratch in MATLAB and validated against OpenRocket to within **2%**.
 
-![Example prediction](example.png)
+![MATLAB vs OpenRocket](comparison.png)
+
+## Results: AeroTech H128W, 54 mm rocket, 0.44 kg at liftoff
+
+| | This sim | OpenRocket | Difference |
+|---|---|---|---|
+| Apogee | 835.7 m | 825.4 m | **+1.2%** |
+| Max velocity | 316.2 m/s (Mach 0.92) | 310.0 m/s | **+2.0%** |
+| Time to apogee | 9.70 s | 9.75 s | **−0.5%** |
+| Max acceleration | 42.8 g | 42.9 g | **−0.2%** |
+
+The remaining gap comes from using a **constant drag coefficient** (Cd = 0.68). OpenRocket's Cd rises from about 0.64 at low speed to about 0.76 near Mach 0.9 (the transonic drag rise), so this sim underestimates drag at top speed and flies slightly higher. The third panel of the plot shows this directly.
 
 ## How it works
 
-A simple two-layer neural network trained on the [MNIST](https://www.kaggle.com/competitions/digit-recognizer) dataset of 28×28 grayscale digits.
+The rocket's state is `[altitude; velocity]`. At each instant the sim computes the forces on the rocket, gets the acceleration from Newton's second law, and integrates forward in time with `ode45` until velocity crosses zero (apogee).
 
-| Layer | Size | Activation |
-|---|---|---|
-| Input | 784 (28×28 pixels) | — |
-| Hidden | 10 | ReLU |
-| Output | 10 (digits 0–9) | Softmax |
+```
+a = (T(t) − D) / m(t) − g
+D = ½ · ρ(h) · v² · Cd · A
+```
 
-**Training loop:**
-1. **Forward prop** – pass images through the network to get a probability for each digit
-2. **Backprop** – compare predictions to the true labels (one-hot encoded) and compute the gradient of the loss for every weight and bias
-3. **Update** – nudge every parameter in the direction that reduces the error (gradient descent, learning rate 0.1)
-4. Repeat for 500 iterations
+- **Thrust T(t):** real motor data read from a RASP `.eng` file ([thrustcurve.org](https://www.thrustcurve.org)), linearly interpolated
+- **Mass m(t):** decreases in proportion to impulse delivered, so propellant burns off as the motor fires
+- **Drag D:** quadratic in velocity and always opposing motion
+- **Air density ρ(h):** International Standard Atmosphere (troposphere model)
+- **Stopping condition:** an `ode45` event function detects apogee
 
-## Results
+## Files
 
-- Dev set accuracy: **~XX%** on 1,000 held-out images
+| File | What it does |
+|---|---|
+| `rocket_sim_phase1.m` | Main simulator: parameters, physics, results, plots |
+| `compare_openrocket.m` | Reads OpenRocket's CSV export and overlays both trajectories |
+| `AeroTech_H128W.eng` | Motor thrust curve (RASP format) |
+| `or_sim2.csv` | OpenRocket simulation export (time, altitude, velocity, Mach, Cd) |
 
-## Running it
+## How to run
 
-The notebook is set up for [Kaggle](https://www.kaggle.com/):
+1. Put all files in the same MATLAB folder.
+2. Run `rocket_sim_phase1`.
+3. Run `compare_openrocket` to see the validation plot and table.
 
-1. Open a new Kaggle notebook and upload `mnist-neural-network.ipynb`
-2. Click **Add Input** and attach the **Digit Recognizer** competition
-3. Click **Run All**
+To try a different motor, download its `.eng` file and change the `readEng(...)` line. To match a different rocket, edit `rocket.m_dry`, `rocket.d` and `rocket.Cd`.
 
-To run locally instead, download `train.csv` from the [competition page](https://www.kaggle.com/competitions/digit-recognizer/data) and change the path in the `pd.read_csv(...)` cell.
+## Validation setup
 
-**Requirements:** `numpy`, `pandas`, `matplotlib`
+OpenRocket 24.12 with the same rocket (ogive nose, 54 mm × 80 cm body, 3 trapezoidal fins, 29 mm motor mount), the same motor, no wind, and a vertical launch. Dry mass in the sim = OpenRocket's empty mass (237 g) + empty motor casing (108 g).
 
-## What's next
+## Roadmap
 
-- [ ] Bigger hidden layer + He initialisation
-- [ ] Mini-batch gradient descent
-- [ ] Second hidden layer with hand-written backprop
-- [ ] Draw-your-own-digit web demo
+- [x] Phase 1: 1-DOF vertical flight, real motor data, validated against OpenRocket
+- [ ] Phase 1c: Mach-dependent Cd to capture the transonic drag rise
+- [ ] Phase 2: simulated noisy barometer and accelerometer, plus a Kalman filter for altitude/velocity estimation and apogee detection
+- [ ] Phase 3: airbrake controller to hit a target apogee, with Monte Carlo dispersion analysis
 
-## Credits
+## Author
 
-Based on Samson Zhang's video [Building a neural network FROM SCRATCH](https://www.youtube.com/watch?v=w8yWXqWQYmU), with fixes to softmax numerical stability and the bias gradients.
+Arjun Rathore, Mechatronic Engineering, University of Sydney
