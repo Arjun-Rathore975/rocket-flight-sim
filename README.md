@@ -1,6 +1,6 @@
 # Rocket Flight Simulator (MATLAB)
 
-A 1-DOF flight simulator for a high-power model rocket, written from scratch in MATLAB and validated against OpenRocket to within **2%**.
+A rocket flight simulator and flight-computer prototype in MATLAB: physics validated against OpenRocket (apogee within 0.02% with Mach-dependent drag), plus simulated sensors and a Kalman filter that detects apogee 0.05 s after it happens.
 
 ![MATLAB vs OpenRocket](comparison.png)
 
