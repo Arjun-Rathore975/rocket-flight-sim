@@ -40,13 +40,13 @@ D = ½ · ρ(h) · v² · Cd · A
 | `or_sim2.csv` | OpenRocket simulation export (time, altitude, velocity, Mach, Cd) |
 | `rocket_sim_phase1c.m` | Phase 1c: Mach-dependent Cd built from OpenRocket data |
 | `rocket_phase2_kalman.m` | Phase 2: simulated sensors, Kalman filter, launch/apogee detection |
-
+| `rocket_phase2b_transonic.m` | Phase 2b: transonic baro glitches, naive vs protected Kalman filter |
 ## How to run
 
 1. Put all files in the same MATLAB folder.
 2. Run `rocket_sim_phase1`.
 3. Run `compare_openrocket` to see the validation plot and table.
-4. Run `rocket_sim_phase1c` for the Mach-dependent version, or `rocket_phase2_kalman` for the sensor + Kalman filter demo (it runs Phase 1c itself).
+4. Run `rocket_sim_phase1c` for the Mach-dependent version, `rocket_phase2_kalman` for the sensor + Kalman filter demo, or `rocket_phase2b_transonic` for transonic barometer errors with Mach lockout (both Phase 2 scripts run Phase 1c themselves).
 
 To try a different motor, download its `.eng` file and change the `readEng(...)` line. To match a different rocket, edit `rocket.m_dry`, `rocket.d` and `rocket.Cd`.
 
@@ -59,6 +59,7 @@ OpenRocket 24.12 with the same rocket (ogive nose, 54 mm × 80 cm body, 3 trapez
 - [x] Phase 1: 1-DOF vertical flight, real motor data, validated against OpenRocket
 - [x] Phase 1c: Mach-dependent Cd (separate burn/coast tables) — apogee error reduced from 1.2% to 0.02%
 - [x] Phase 2: simulated accelerometer + barometer, Kalman filter (altitude RMS error 1.5 m → 0.3 m, apogee detected 0.05 s after true apogee vs 0.86 s barometer-only)
+- [x] Phase 2b: transonic barometer errors (illustrative model) + Mach lockout and innovation gating — worst altitude error 19.4 m → 1.4 m
 - [ ] Phase 3: airbrake controller to hit a target apogee, with Monte Carlo dispersion analysis
 
 ## Author
