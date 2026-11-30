@@ -1,6 +1,6 @@
 # Rocket Flight Simulator (MATLAB)
 
-A rocket flight simulator and flight-computer prototype in MATLAB: physics validated against OpenRocket (apogee within 0.02% with Mach-dependent drag), simulated sensors with a Kalman filter, protection against transonic barometer errors, and a closed-loop airbrake controller tested over 200 Monte Carlo flights.
+A rocket flight simulator and flight-computer prototype in MATLAB: physics validated against OpenRocket (apogee within 0.02% with Mach-dependent drag), simulated sensors with a Kalman filter, protection against transonic barometer errors, and a closed-loop, load-limited airbrake controller tested over 200 Monte Carlo flights.
 
 ![MATLAB vs OpenRocket](comparison.png)
 
@@ -13,6 +13,7 @@ A rocket flight simulator and flight-computer prototype in MATLAB: physics valid
 | 2 | Accelerometer + barometer + Kalman filter | Altitude error **1.5 m → 0.3 m**, apogee detected **0.05 s** after it happens (barometer-only: 0.86 s) |
 | 2b | Transonic barometer errors + Mach lockout | Worst altitude error **19.4 m → 1.4 m** |
 | 3 | Airbrakes to a 750 m target, 200 flights | Apogee spread **31.2 m → 5.1 m**, **93%** of flights within ±10 m |
+| 3b | Airbrakes limited by flap load (15 N) | Peak flap load **32 N → 15 N** with no loss of accuracy (**94%** within ±10 m) |
 
 Rocket: 54 mm diameter, 1 m long, 0.44 kg at liftoff, AeroTech H128W motor, ~825 m apogee, peak Mach 0.92.
 
@@ -83,6 +84,25 @@ A closed-loop simulation where the true physics (500 Hz) and the flight computer
 
 2 of 200 flights undershot the target even with brakes closed: airbrakes can only remove energy, so the rocket must be designed to overshoot. Here the margin is ~2.5σ.
 
+## Phase 3b: airbrakes limited by flap load
+
+The air load on the flaps is `F = q · CdA_ab · opening`, with dynamic pressure `q = ½ρv²`. Phase 3's controller opened the brakes fully just after burnout, when q is highest. Phase 3b has the flight computer estimate q from its Kalman filter and cap the opening so the total flap load stays under 15 N (an illustrative limit; a real design sets it from flap strength and servo torque):
+
+```
+max opening = min(1, F_max / (q_est · CdA_ab))
+```
+
+Same 200 Monte Carlo flights, three ways:
+
+| | No airbrakes | Airbrakes, no limit | Airbrakes, load-limited |
+|---|---|---|---|
+| Spread (1 std) | 31.2 m | 5.1 m | 4.6 m |
+| Within ±10 m of target | 2% | 93% | 94% |
+| Typical peak flap load | — | 32 N | 15.1 N |
+| Worst peak flap load | — | 36 N | 15.2 N |
+
+Limiting the load cost no accuracy: the unlimited controller snaps fully open and then has to back off, while the limited one opens gradually as the rocket slows, which is smoother control. The small accuracy difference is within the run-to-run variation of 200 flights.
+
 ## Results gallery
 
 **Phase 2: Kalman filter**
@@ -94,12 +114,15 @@ A closed-loop simulation where the true physics (500 Hz) and the flight computer
 **Phase 3: airbrakes + Monte Carlo**
 ![Phase 3](phase3.png)
 
+**Phase 3b: load-limited airbrakes**
+![Phase 3b](phase3b.png)
+
 ## Limitations
 
 - 1-DOF: vertical flight only, no wind, pitch or weathercocking
 - Drag data comes from OpenRocket rather than being computed from geometry
 - Sensor noise is idealised (Gaussian); the transonic barometer model is illustrative
-- Airbrakes are assumed not to affect stability, and the controller opens them fully at Mach ~0.9 where real flap loads would be very high
+- Airbrakes are assumed not to affect stability, and the flap drag area and load limit are assumed rather than measured
 
 ## Files
 
@@ -111,6 +134,7 @@ A closed-loop simulation where the true physics (500 Hz) and the flight computer
 | `rocket_phase2_kalman.m` | Phase 2: simulated sensors, Kalman filter, launch/apogee detection |
 | `rocket_phase2b_transonic.m` | Phase 2b: transonic baro glitches, naive vs protected Kalman filter |
 | `rocket_phase3_airbrakes.m` | Phase 3: closed-loop sim with airbrakes, sensors and Kalman filter; 200-flight Monte Carlo |
+| `rocket_phase3b_qlimit.m` | Phase 3b: airbrakes capped by flap load; compares no brakes, unlimited and load-limited over 200 flights |
 | `AeroTech_H128W.eng` | Motor thrust curve (RASP format) |
 | `or_sim2.csv` | OpenRocket simulation export (time, altitude, velocity, Mach, Cd) |
 
@@ -119,7 +143,7 @@ A closed-loop simulation where the true physics (500 Hz) and the flight computer
 1. Put all files in the same MATLAB folder.
 2. Run `rocket_sim_phase1`.
 3. Run `compare_openrocket` to see the validation plot and table.
-4. Run `rocket_sim_phase1c` for the Mach-dependent version, `rocket_phase2_kalman` for the sensor + Kalman filter demo, `rocket_phase2b_transonic` for transonic barometer protection, or `rocket_phase3_airbrakes` for the airbrake controller and Monte Carlo (Phase 2 scripts run Phase 1c themselves; Phase 3 is self-contained).
+4. Run `rocket_sim_phase1c` for the Mach-dependent version, `rocket_phase2_kalman` for the sensor + Kalman filter demo, `rocket_phase2b_transonic` for transonic barometer protection, `rocket_phase3_airbrakes` for the airbrake controller and Monte Carlo, or `rocket_phase3b_qlimit` for load-limited airbrakes (Phase 2 scripts run Phase 1c themselves; Phase 3 scripts are self-contained).
 
 To try a different motor, download its `.eng` file and change the `readEng(...)` line. To match a different rocket, edit `rocket.m_dry`, `rocket.d` and `rocket.Cd`.
 
@@ -134,11 +158,13 @@ OpenRocket 24.12 with the same rocket (ogive nose, 54 mm × 80 cm body, 3 trapez
 - [x] Phase 2: simulated accelerometer + barometer, Kalman filter: altitude RMS error 1.5 m → 0.3 m, apogee detected 0.05 s after true apogee vs 0.86 s barometer-only
 - [x] Phase 2b: transonic barometer errors (illustrative model) + Mach lockout and innovation gating: worst altitude error 19.4 m → 1.4 m
 - [x] Phase 3: closed-loop airbrake controller + 200-flight Monte Carlo: apogee spread 31.2 m → 5.1 m, 93% of flights within ±10 m of target
-- [ ] Phase 3b: limit airbrake deployment by dynamic pressure
+- [x] Phase 3b: airbrake opening limited by estimated dynamic pressure: peak flap load 32 N → 15 N, accuracy unchanged
 - [ ] Phase 4: drag and stability from geometry (Barrowman method)
 - [ ] Phase 5: 2D/6-DOF flight with wind and weathercocking
 - [ ] Hardware: port the Kalman filter and controller to an ESP32 and test hardware-in-the-loop
 
 ## Author
+
+Arjun Rathore, Mechatronic Engineering, University of Sydney
 
 Arjun Rathore, Mechatronic Engineering, University of Sydney
