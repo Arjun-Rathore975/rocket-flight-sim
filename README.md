@@ -4,18 +4,26 @@ A rocket flight simulator and flight-computer prototype in MATLAB: physics valid
 
 ![MATLAB vs OpenRocket](comparison.png)
 
-## Results: AeroTech H128W, 54 mm rocket, 0.44 kg at liftoff
+## Headline results
+
+| Phase | What it shows | Key result |
+|---|---|---|
+| 1 | Physics sim vs OpenRocket (fixed Cd) | Apogee within **1.2%**, max velocity within **2.0%** |
+| 1c | Mach-dependent drag | Apogee within **0.02%** |
+| 2 | Accelerometer + barometer + Kalman filter | Altitude error **1.5 m → 0.3 m**, apogee detected **0.05 s** after it happens (barometer-only: 0.86 s) |
+| 2b | Transonic barometer errors + Mach lockout | Worst altitude error **19.4 m → 1.4 m** |
+| 3 | Airbrakes to a 750 m target, 200 flights | Apogee spread **31.2 m → 5.1 m**, **93%** of flights within ±10 m |
+
+Rocket: 54 mm diameter, 1 m long, 0.44 kg at liftoff, AeroTech H128W motor, ~825 m apogee, peak Mach 0.92.
+
+## Phase 1: flight physics, validated against OpenRocket
 
 | | This sim | OpenRocket | Difference |
 |---|---|---|---|
-| Apogee | 835.7 m | 825.4 m | **+1.2%** |
-| Max velocity | 316.2 m/s (Mach 0.92) | 310.0 m/s | **+2.0%** |
-| Time to apogee | 9.70 s | 9.75 s | **−0.5%** |
-| Max acceleration | 42.8 g | 42.9 g | **−0.2%** |
-
-The remaining gap comes from using a **constant drag coefficient** (Cd = 0.68). OpenRocket's Cd rises from about 0.64 at low speed to about 0.76 near Mach 0.9 (the transonic drag rise), so this sim underestimates drag at top speed and flies slightly higher. The third panel of the plot shows this directly.
-
-## How it works
+| Apogee | 835.7 m | 825.4 m | +1.2% |
+| Max velocity | 316.2 m/s (Mach 0.92) | 310.0 m/s | +2.0% |
+| Time to apogee | 9.70 s | 9.75 s | −0.5% |
+| Max acceleration | 42.8 g | 42.9 g | −0.2% |
 
 The rocket's state is `[altitude; velocity]`. At each instant the sim computes the forces on the rocket, gets the acceleration from Newton's second law, and integrates forward in time with `ode45` until velocity crosses zero (apogee).
 
@@ -24,11 +32,74 @@ a = (T(t) − D) / m(t) − g
 D = ½ · ρ(h) · v² · Cd · A
 ```
 
-- **Thrust T(t):** real motor data read from a RASP `.eng` file ([thrustcurve.org](https://www.thrustcurve.org)), linearly interpolated
-- **Mass m(t):** decreases in proportion to impulse delivered, so propellant burns off as the motor fires
-- **Drag D:** quadratic in velocity and always opposing motion
-- **Air density ρ(h):** International Standard Atmosphere (troposphere model)
-- **Stopping condition:** an `ode45` event function detects apogee
+- **Thrust T(t):** real motor data from a RASP `.eng` file ([thrustcurve.org](https://www.thrustcurve.org))
+- **Mass m(t):** decreases in proportion to impulse delivered
+- **Drag D:** quadratic in velocity, always opposing motion
+- **Air density ρ(h):** International Standard Atmosphere
+- **Apogee:** detected with an `ode45` event function
+
+With a fixed Cd = 0.68, the remaining 1.2% gap comes from the transonic drag rise: OpenRocket's Cd climbs from ~0.64 at low speed to ~0.76 near Mach 0.9.
+
+## Phase 1c: Mach-dependent drag
+
+Cd is looked up from Mach number using OpenRocket's own drag data, with separate tables for the burn (less base drag while the motor fires) and the coast. Apogee error drops from 1.2% to **0.02%**. Since the drag data comes from OpenRocket, this confirms the rest of the physics (thrust, mass, atmosphere, integration) is correct and isolates the original error to drag modelling.
+
+## Phase 2: sensors + Kalman filter
+
+A real flight computer can't see the true altitude and velocity, only noisy sensors:
+
+- **Accelerometer** (100 Hz): smooth but biased, so it drifts if integrated. Bias is calibrated on the pad before launch.
+- **Barometer** (50 Hz): no drift but ±1.5 m noise; differentiating it for velocity amplifies the noise.
+
+A Kalman filter (state `[altitude; velocity]`, accelerometer as input, barometer as measurement) fuses both. Launch is detected at >3 g; apogee when estimated velocity goes negative.
+
+| During flight | Raw sensor | Kalman filter |
+|---|---|---|
+| RMS altitude error | 1.50 m | 0.30 m |
+| RMS velocity error | 51.87 m/s | 0.59 m/s |
+| Apogee detection delay | 0.86 s (barometer-only) | 0.05 s |
+
+## Phase 2b: transonic barometer errors
+
+Near Mach 1, airflow around the airframe distorts the pressure the barometer sees, producing false altitude jumps. This is modelled (illustratively, not fitted to flight data) as a bump of up to ~40 m near Mach 0.85. A protected filter uses a **Mach lockout** (ignores the barometer above estimated Mach 0.5) and **innovation gating** (rejects implausible readings).
+
+| During flight | Naive filter | Protected filter |
+|---|---|---|
+| RMS altitude error | 5.16 m | 0.41 m |
+| Worst altitude error | 19.44 m | 1.43 m |
+| Worst velocity error | 7.32 m/s | 2.08 m/s |
+
+## Phase 3: airbrakes + Monte Carlo
+
+A closed-loop simulation where the true physics (500 Hz) and the flight computer (100 Hz: sensors → protected Kalman filter → controller) run together. After burnout, the controller predicts apogee from the filter's estimate using the analytic solution for coasting with quadratic drag, and opens the airbrakes in proportion to how far the prediction is above the 750 m target. Servo speed is limited (fully open in 0.2 s).
+
+200 flights with random motor impulse (±3%), dry mass (±3%), drag (±5%) and sensor bias, each flown with and without airbrakes:
+
+| | No airbrakes | Airbrakes |
+|---|---|---|
+| Mean apogee | 827.5 m | 748.8 m |
+| Spread (1 std) | 31.2 m | 5.1 m |
+| Within ±10 m of target | 2% | 93% |
+
+2 of 200 flights undershot the target even with brakes closed: airbrakes can only remove energy, so the rocket must be designed to overshoot. Here the margin is ~2.5σ.
+
+## Results gallery
+
+**Phase 2: Kalman filter**
+![Phase 2](phase2.png)
+
+**Phase 2b: transonic barometer protection**
+![Phase 2b](phase2b.png)
+
+**Phase 3: airbrakes + Monte Carlo**
+![Phase 3](phase3.png)
+
+## Limitations
+
+- 1-DOF: vertical flight only, no wind, pitch or weathercocking
+- Drag data comes from OpenRocket rather than being computed from geometry
+- Sensor noise is idealised (Gaussian); the transonic barometer model is illustrative
+- Airbrakes are assumed not to affect stability, and the controller opens them fully at Mach ~0.9 where real flap loads would be very high
 
 ## Files
 
@@ -59,10 +130,14 @@ OpenRocket 24.12 with the same rocket (ogive nose, 54 mm × 80 cm body, 3 trapez
 ## Roadmap
 
 - [x] Phase 1: 1-DOF vertical flight, real motor data, validated against OpenRocket
-- [x] Phase 1c: Mach-dependent Cd (separate burn/coast tables) — apogee error reduced from 1.2% to 0.02%
-- [x] Phase 2: simulated accelerometer + barometer, Kalman filter (altitude RMS error 1.5 m → 0.3 m, apogee detected 0.05 s after true apogee vs 0.86 s barometer-only)
-- [x] Phase 2b: transonic barometer errors (illustrative model) + Mach lockout and innovation gating — worst altitude error 19.4 m → 1.4 m
-- [x] Phase 3: closed-loop airbrake controller + 200-flight Monte Carlo — apogee spread 31.2 m → 5.1 m, 93% of flights within ±10 m of target
+- [x] Phase 1c: Mach-dependent Cd (separate burn/coast tables): apogee error 1.2% → 0.02%
+- [x] Phase 2: simulated accelerometer + barometer, Kalman filter: altitude RMS error 1.5 m → 0.3 m, apogee detected 0.05 s after true apogee vs 0.86 s barometer-only
+- [x] Phase 2b: transonic barometer errors (illustrative model) + Mach lockout and innovation gating: worst altitude error 19.4 m → 1.4 m
+- [x] Phase 3: closed-loop airbrake controller + 200-flight Monte Carlo: apogee spread 31.2 m → 5.1 m, 93% of flights within ±10 m of target
+- [ ] Phase 3b: limit airbrake deployment by dynamic pressure
+- [ ] Phase 4: drag and stability from geometry (Barrowman method)
+- [ ] Phase 5: 2D/6-DOF flight with wind and weathercocking
+- [ ] Hardware: port the Kalman filter and controller to an ESP32 and test hardware-in-the-loop
 
 ## Author
 
