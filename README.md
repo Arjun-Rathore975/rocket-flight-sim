@@ -166,5 +166,3 @@ OpenRocket 24.12 with the same rocket (ogive nose, 54 mm × 80 cm body, 3 trapez
 ## Author
 
 Arjun Rathore, Mechatronic Engineering, University of Sydney
-
-Arjun Rathore, Mechatronic Engineering, University of Sydney
