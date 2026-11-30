@@ -54,7 +54,7 @@ OpenRocket 24.12 with the same rocket (ogive nose, 54 mm × 80 cm body, 3 trapez
 ## Roadmap
 
 - [x] Phase 1: 1-DOF vertical flight, real motor data, validated against OpenRocket
-- [ ] Phase 1c: Mach-dependent Cd to capture the transonic drag rise
+- [x] Phase 1c: Mach-dependent Cd (separate burn/coast tables) — apogee error reduced from 1.2% to 0.02%
 - [ ] Phase 2: simulated noisy barometer and accelerometer, plus a Kalman filter for altitude/velocity estimation and apogee detection
 - [ ] Phase 3: airbrake controller to hit a target apogee, with Monte Carlo dispersion analysis
 
