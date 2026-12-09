@@ -103,6 +103,42 @@ Same 200 Monte Carlo flights, three ways:
 
 Limiting the load cost no accuracy: the unlimited controller snaps fully open and then has to back off, while the limited one opens gradually as the rocket slows, which is smoother control. The small accuracy difference is within the run-to-run variation of 200 flights.
 
+## Phase 2c: real sensor noise from hardware
+
+The Phase 2 filter ran on guessed sensor noise. I built the flight computer
+(ESP32-S3 + BMI088 + BMP390), logged 4 min of still data at 50 Hz and measured
+the real values (`analyze_noise.m`, `stage2_still.log`, `stage2_noise.png`):
+
+| | Guessed | Measured |
+|---|---|---|
+| Barometer noise | 1.5 m | **0.17 m** |
+| Accelerometer noise (BMI088) | 0.5 m/s² | **0.012 m/s²** |
+| Accelerometer bias | 0.3 m/s² | **0.011 m/s²** |
+
+Rerunning the same Kalman filter over 100 noise seeds (`rocket_phase2c_measured.m`):
+
+| | Guessed | Measured |
+|---|---|---|
+| RMS altitude error | 0.36 ± 0.07 m | **0.21 ± 0.01 m** |
+| RMS velocity error | 0.58 m/s | 0.59 m/s |
+| Apogee detection delay | 0.044 ± 0.014 s | 0.050 ± 0.000 s |
+| Baro-only detection delay | 1.04 s | 1.42 s |
+
+![Phase 2c](phase2c.png)
+
+**What it showed**
+- Altitude error dropped 42% and became far more repeatable.
+- Velocity error didn't improve: the boost phase dominates it (1.67 m/s RMS vs
+  0.28 m/s in coast). Above ~16 g the BMI088 saturates and the ADXL375 takes over,
+  whose noise is still a guess. Better sensors exposed the next bottleneck.
+- Apogee delay is now set by the 5-sample confirmation check, not by noise.
+- The baro-only method got *slower* with a better barometer: its fixed 10 m
+  threshold was being tripped early by noise spikes. Thresholds must be tuned
+  to sensor noise. The Kalman filter detects apogee ~28× sooner.
+
+**Limits:** bench noise is a best case (motor vibration adds more in flight), and
+the ADXL375 still needs measuring.
+
 ## Results gallery
 
 **Phase 2: Kalman filter**
@@ -137,13 +173,16 @@ Limiting the load cost no accuracy: the unlimited controller snaps fully open an
 | `rocket_phase3b_qlimit.m` | Phase 3b: airbrakes capped by flap load; compares no brakes, unlimited and load-limited over 200 flights |
 | `AeroTech_H128W.eng` | Motor thrust curve (RASP format) |
 | `or_sim2.csv` | OpenRocket simulation export (time, altitude, velocity, Mach, Cd) |
+| `rocket_phase2c_measured.m` | Phase 2c: Kalman filter rerun with hardware-measured sensor noise (Monte Carlo) |
+| `analyze_noise.m` | Measures sensor noise and bias from a still hardware log |
+| `stage2_still.log` | Raw 50 Hz log from the flight computer (BMI088 + BMP390), sitting still |
 
 ## How to run
 
 1. Put all files in the same MATLAB folder.
 2. Run `rocket_sim_phase1`.
 3. Run `compare_openrocket` to see the validation plot and table.
-4. Run `rocket_sim_phase1c` for the Mach-dependent version, `rocket_phase2_kalman` for the sensor + Kalman filter demo, `rocket_phase2b_transonic` for transonic barometer protection, `rocket_phase3_airbrakes` for the airbrake controller and Monte Carlo, or `rocket_phase3b_qlimit` for load-limited airbrakes (Phase 2 scripts run Phase 1c themselves; Phase 3 scripts are self-contained).
+4. Run `rocket_sim_phase1c` for the Mach-dependent version, `rocket_phase2_kalman` for the sensor + Kalman filter demo, `rocket_phase2b_transonic` for transonic barometer protection, `rocket_phase2c_measured` for the Kalman filter on hardware-measured sensor noise, `rocket_phase3_airbrakes` for the airbrake controller and Monte Carlo, or `rocket_phase3b_qlimit` for load-limited airbrakes (Phase 2 scripts run Phase 1c themselves; Phase 3 scripts are self-contained).
 
 To try a different motor, download its `.eng` file and change the `readEng(...)` line. To match a different rocket, edit `rocket.m_dry`, `rocket.d` and `rocket.Cd`.
 
@@ -157,10 +196,12 @@ OpenRocket 24.12 with the same rocket (ogive nose, 54 mm × 80 cm body, 3 trapez
 - [x] Phase 1c: Mach-dependent Cd (separate burn/coast tables): apogee error 1.2% → 0.02%
 - [x] Phase 2: simulated accelerometer + barometer, Kalman filter: altitude RMS error 1.5 m → 0.3 m, apogee detected 0.05 s after true apogee vs 0.86 s barometer-only
 - [x] Phase 2b: transonic barometer errors (illustrative model) + Mach lockout and innovation gating: worst altitude error 19.4 m → 1.4 m
+- [x] Phase 2c: sensor noise measured on real hardware (BMI088 + BMP390), Kalman altitude RMS 0.36 m → 0.21 m; showed the high-g phase is now the bottleneck
 - [x] Phase 3: closed-loop airbrake controller + 200-flight Monte Carlo: apogee spread 31.2 m → 5.1 m, 93% of flights within ±10 m of target
 - [x] Phase 3b: airbrake opening limited by estimated dynamic pressure: peak flap load 32 N → 15 N, accuracy unchanged
 - [ ] Phase 4: drag and stability from geometry (Barrowman method)
 - [ ] Phase 5: 2D/6-DOF flight with wind and weathercocking
+- [x] Hardware stages 0–2: ESP32-S3 flight computer built and soldered, sensors verified over I2C, 50 Hz logging
 - [ ] Hardware: port the Kalman filter and controller to an ESP32 and test hardware-in-the-loop
 
 ## Author
