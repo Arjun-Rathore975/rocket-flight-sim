@@ -1,4 +1,4 @@
-// Flight computer firmware — Stages 0, 1 and 2
+// Flight computer firmware — Stages 0 to 3
 // Board: ESP32-S3-DevKitC-1
 //
 // STAGE 0: blink the on-board RGB LED and print over USB serial (toolchain check)
@@ -8,7 +8,7 @@
 //          FreeRTOS task on the other core), log raw inputs + filter outputs so
 //          MATLAB can replay the same inputs and check the port is exact
 //
-// Choose the stage in platformio.ini (build_flags = -D STAGE=0, 1 or 2).
+// Choose the stage in platformio.ini (build_flags = -D STAGE=0, 1, 2 or 3).
 // Serial goes over the native port labelled "USB" (ARDUINO_USB_CDC_ON_BOOT=1 in platformio.ini).
 // The board waits up to 10 s after reset for the Serial Monitor to connect.
 
@@ -127,8 +127,22 @@ void setupAdxl() {
   Serial.println(haveAdxl ? "# ADXL375: OK" : "# ADXL375: NOT FOUND");
 }
 
+// The Seeed library's defaults are wrong for a rocket:
+//   accel +-6 g   -> a motor like the H128W pushes ~25 g, so it would CLIP at launch
+//   gyro 532 Hz bandwidth -> lets high-frequency noise and vibration straight through
+// so after every initialize() we set flight values.
+void bmiFlightConfig() {
+  bmi088.initialize();                       // wakes both chips (accel starts in suspend)
+  delay(5);
+  bmi088.setAccScaleRange(RANGE_24G);        // full BMI088 range
+  bmi088.setAccOutputDataRate(ODR_400);      // 400 Hz, ~145 Hz bandwidth; we read at 100 Hz
+  bmi088.setGyroScaleRange(RANGE_2000);      // rockets can spin fast
+  bmi088.setGyroOutputDataRate(ODR_400_BW_47);  // 47 Hz bandwidth: far less noise
+  delay(5);
+}
+
 void setupBmi() {
-  bmi088.initialize();          // wake both chips first: the accel starts in suspend mode
+  bmiFlightConfig();
   delay(50);
   haveBmi = bmi088.isConnection();
   Serial.println(haveBmi ? "# BMI088: OK" : "# BMI088: NOT FOUND");
@@ -367,7 +381,7 @@ void stage3Setup() {
     }
     if (n < 150) {                       // accel asleep: wake it and measure again
       Serial.println("# BMI088 accel reads zero - waking it up and measuring again");
-      bmi088.initialize(); delay(100);
+      bmiFlightConfig(); delay(100);
     }
   }
   if (n < 150) {
@@ -400,7 +414,7 @@ void loop() {
     kfPredict(0.0f);
     if (millis() - lastWake > 200) {
       lastWake = millis();
-      bmi088.initialize();
+      bmiFlightConfig();
       Serial.printf("# BMI088 accel dropped out (loose wire?) - woke it up again (%lu)\n",
                     (unsigned long)accDrops);
       next = micros() + 10000;           // initialize() takes a few ms: restart the tick clock
