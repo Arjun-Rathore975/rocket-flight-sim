@@ -176,6 +176,33 @@ Test: board on the floor, lifted onto a table (~0.85 m), left still.
 **Phase 3b: load-limited airbrakes**
 ![Phase 3b](phase3b.png)
 
+## Phase 2d – Tilt-proof altitude with a gyro attitude estimate
+Hardware stage 3 showed that a tilted board fools the filter: it assumes the
+accelerometer's Z axis points straight up. Real rockets leave a tilted rail,
+wobble, spin and arc over towards apogee.
+
+Phase 2d flies the rocket in 3D (rail tilt, gravity turn, rail-exit wobble,
+~1 rev/s roll) with the hardware-measured sensor noise, and compares:
+- **A) Stage 3 filter:** Z accel minus g = vertical acceleration
+- **B) Tilt-compensated:** gravity gives "down" on the pad, then the gyro
+  tracks the rotation in flight (quaternion). The accelerometer reading is
+  rotated into the world frame before the same 3-state Kalman filter.
+
+| Rail tilt | Apogee | A) coast velocity error | B) coast velocity error |
+|---|---|---|---|
+| 0° | 825 m | 0.55 m/s | 0.56 m/s |
+| 5° | 819 m | 0.62 m/s | 0.55 m/s |
+| 10° | 804 m | 1.27 m/s | 0.55 m/s |
+| 15° | 779 m | 2.63 m/s | 0.55 m/s |
+
+40 noisy flights per angle. The gyro tracked the tilt within 0.81° in all
+160 flights. Coast velocity is what the airbrake controller predicts apogee
+from, so filter B keeps the airbrakes accurate at any launch angle.
+Apogee *detection* was fine for both (~0.04 s late): the barometer and the
+offset state rescue it.
+
+![Phase 2d](phase2d.png)
+
 ## Limitations
 
 - 1-DOF: vertical flight only, no wind, pitch or weathercocking
@@ -206,7 +233,8 @@ Test: board on the floor, lifted onto a table (~0.85 m), left still.
 2. Run `rocket_sim_phase1`.
 3. Run `compare_openrocket` to see the validation plot and table.
 4. Run `rocket_sim_phase1c` for the Mach-dependent version, `rocket_phase2_kalman` for the sensor + Kalman filter demo, `rocket_phase2b_transonic` for transonic barometer protection, `rocket_phase2c_measured` for the Kalman filter on hardware-measured sensor noise, `rocket_phase3_airbrakes` for the airbrake controller and Monte Carlo, or `rocket_phase3b_qlimit` for load-limited airbrakes (Phase 2 scripts run Phase 1c themselves; Phase 3 scripts are self-contained).
-5. Firmware: open `firmware/` in VS Code with PlatformIO, set `STAGE` in platformio.ini (0–3), Upload, Monitor.
+5. Run `rocket_phase2d_attitude` to compare the Z-is-up filter with the gyro tilt-compensated one in 3D flight.
+6. Firmware: open `firmware/` in VS Code with PlatformIO, set `STAGE` in platformio.ini (0–3), Upload, Monitor.
 
 To try a different motor, download its `.eng` file and change the `readEng(...)` line. To match a different rocket, edit `rocket.m_dry`, `rocket.d` and `rocket.Cd`.
 
@@ -227,6 +255,7 @@ OpenRocket 24.12 with the same rocket (ogive nose, 54 mm × 80 cm body, 3 trapez
 - [ ] Phase 5: 2D/6-DOF flight with wind and weathercocking
 - [x] Hardware stages 0–2: ESP32-S3 flight computer built and soldered, sensors verified over I2C, 50 Hz logging
 - [x] Hardware stage 3: 3-state Kalman filter running on the ESP32 at 100 Hz (matches MATLAB to 0.07 mm, 5% CPU)
+- [x] Phase 2d: gyro attitude estimate, velocity error flat (0.55 m/s) from 0° to 15° rail tilt
 - [ ] Hardware: airbrake controller on the ESP32 + hardware-in-the-loop test
 
 ## Author
