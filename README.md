@@ -139,6 +139,29 @@ Rerunning the same Kalman filter over 100 noise seeds (`rocket_phase2c_measured.
 **Limits:** bench noise is a best case (motor vibration adds more in flight), and
 the ADXL375 still needs measuring.
 
+## Hardware stage 3 – Kalman filter running on the ESP32
+The Phase 2 filter now runs on the flight computer itself at 100 Hz:
+core 1 runs the filter loop, core 0 reads the barometer in its own task,
+so the loop never waits for the slow sensor.
+
+The filter has 3 states: altitude, velocity and **accelerometer offset**.
+The first version only had altitude + velocity: when the board sat ~25°
+tilted, it read the tilt as a constant downward push and the altitude ran
+away by 5 m. With the offset state, the barometer teaches the filter the
+tilt within seconds and the altitude stays on target.
+
+Test: board on the floor, lifted onto a table (~0.85 m), left still.
+
+| Check | Result |
+|---|---|
+| ESP32 (float) vs MATLAB (double), same inputs | max 0.07 mm altitude difference |
+| Loop timing | 10 000 µs ± 3 µs, worst-case work 535 µs (5% of budget) |
+| Noise at rest | barometer 0.18 m → Kalman 0.065 m (2.8× smoother) |
+| Velocity at rest, before and after the lift | ~0 ± 0.1 m/s |
+| Sensor dropout handling | BMI088 accel resets detected, woken up, filter coasts on baro |
+
+![Stage 3](stage3_kf.png)
+
 ## Results gallery
 
 **Phase 2: Kalman filter**
@@ -183,6 +206,7 @@ the ADXL375 still needs measuring.
 2. Run `rocket_sim_phase1`.
 3. Run `compare_openrocket` to see the validation plot and table.
 4. Run `rocket_sim_phase1c` for the Mach-dependent version, `rocket_phase2_kalman` for the sensor + Kalman filter demo, `rocket_phase2b_transonic` for transonic barometer protection, `rocket_phase2c_measured` for the Kalman filter on hardware-measured sensor noise, `rocket_phase3_airbrakes` for the airbrake controller and Monte Carlo, or `rocket_phase3b_qlimit` for load-limited airbrakes (Phase 2 scripts run Phase 1c themselves; Phase 3 scripts are self-contained).
+5. Firmware: open `firmware/` in VS Code with PlatformIO, set `STAGE` in platformio.ini (0–3), Upload, Monitor.
 
 To try a different motor, download its `.eng` file and change the `readEng(...)` line. To match a different rocket, edit `rocket.m_dry`, `rocket.d` and `rocket.Cd`.
 
@@ -202,7 +226,8 @@ OpenRocket 24.12 with the same rocket (ogive nose, 54 mm × 80 cm body, 3 trapez
 - [ ] Phase 4: drag and stability from geometry (Barrowman method)
 - [ ] Phase 5: 2D/6-DOF flight with wind and weathercocking
 - [x] Hardware stages 0–2: ESP32-S3 flight computer built and soldered, sensors verified over I2C, 50 Hz logging
-- [ ] Hardware: port the Kalman filter and controller to an ESP32 and test hardware-in-the-loop
+- [x] Hardware stage 3: 3-state Kalman filter running on the ESP32 at 100 Hz (matches MATLAB to 0.07 mm, 5% CPU)
+- [ ] Hardware: airbrake controller on the ESP32 + hardware-in-the-loop test
 
 ## Author
 
