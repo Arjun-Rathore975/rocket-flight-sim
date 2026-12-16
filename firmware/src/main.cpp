@@ -8,7 +8,12 @@
 //          FreeRTOS task on the other core), log raw inputs + filter outputs so
 //          MATLAB can replay the same inputs and check the port is exact
 //
-// Choose the stage in platformio.ini (build_flags = -D STAGE=0, 1, 2 or 3).
+//   STAGE 3 + TILT=1 ("stage 3b"): same filter, but the accelerometer is first
+//          rotated into the world frame using a gyro attitude estimate
+//          (quaternion), so tilting the board no longer fools the altitude
+//
+// Choose the stage in platformio.ini (build_flags = -D STAGE=0, 1, 2 or 3,
+// plus -D TILT=1 for stage 3b).
 // Serial goes over the native port labelled "USB" (ARDUINO_USB_CDC_ON_BOOT=1 in platformio.ini).
 // The board waits up to 10 s after reset for the Serial Monitor to connect.
 
@@ -16,6 +21,9 @@
 
 #ifndef STAGE
 #define STAGE 1
+#endif
+#ifndef TILT
+#define TILT 0
 #endif
 
 static const unsigned long BAUD = 921600;   // must match monitor_speed in platformio.ini
@@ -141,11 +149,30 @@ void bmiFlightConfig() {
   delay(5);
 }
 
+// Raw register helpers on the BMI088 bus (Wire), used for reset + diagnosis.
+static void bmiWrite(uint8_t dev, uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(dev); Wire.write(reg); Wire.write(val); Wire.endTransmission();
+}
+static int bmiRead(uint8_t dev, uint8_t reg) {
+  Wire.beginTransmission(dev); Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return -1;
+  if (Wire.requestFrom((int)dev, 1) != 1) return -2;
+  return Wire.read();
+}
+
 void setupBmi() {
+  // Soft-reset both chips first: clears a "stuck" state left by a power glitch.
+  bmiWrite(0x19, 0x7E, 0xB6);   // accel soft reset
+  bmiWrite(0x69, 0x14, 0xB6);   // gyro soft reset
+  delay(50);
+  bmiRead(0x19, 0x00);          // dummy read after accel reset
   bmiFlightConfig();
   delay(50);
-  haveBmi = bmi088.isConnection();
-  Serial.println(haveBmi ? "# BMI088: OK" : "# BMI088: NOT FOUND");
+  int accId = bmiRead(0x19, 0x00), gyrId = bmiRead(0x69, 0x00);
+  haveBmi = (accId == 0x1E && gyrId == 0x0F);
+  if (haveBmi) Serial.println("# BMI088: OK");
+  else Serial.printf("# BMI088: NOT FOUND (accel id 0x%02X want 0x1E, gyro id 0x%02X want 0x0F)\n",
+                     accId & 0xFF, gyrId & 0xFF);
 }
 
 // One full set of readings. Accelerations in m/s^2, gyro in deg/s.
@@ -364,11 +391,136 @@ float readAccZ() {                       // BMI088 Z, m/s^2 (NAN = accel dropped
   return az * G / 1000.0f;
 }
 
-void stage3Setup() {
-  if (!haveBmp || !haveBmi) {
-    Serial.println("# Stage 3 needs both BMP390 and BMI088. Check wiring and reset.");
-    while (true) delay(1000);
+
+#if TILT
+// ---- Stage 3b: attitude (which way is up?) from the gyro -----------------
+// q rotates body -> world (world z = up). On the pad the accelerometer only
+// feels gravity, so it tells us which way is up and the gyro's own bias.
+// After that the gyro tracks every rotation. While the board is "quiet"
+// (|accel| ~ 1 g), a small correction (Mahony filter) pulls the estimate back
+// towards the accelerometer's "up", which cancels slow gyro drift.
+// In flight the motor pushes far more than 1 g, so the correction switches
+// itself off and the gyro alone carries the attitude - exactly Phase 2d.
+static const float KP_ATT   = 0.5f;     // rad/s per unit error: correction strength
+static const float QUIET    = 0.5f;     // m/s^2: | |a| - g | below this = trust accel
+static float qw = 1, qx = 0, qy = 0, qz = 0;   // attitude quaternion
+static float gbx = 0, gby = 0, gbz = 0;        // gyro bias, rad/s
+
+bool readImu(float a[3], float w[3]) {   // accel m/s^2, gyro rad/s (false = accel dropped out)
+  float ax, ay, az, gx, gy, gz;
+  bmi088.getAcceleration(&ax, &ay, &az); // mg
+  bmi088.getGyroscope(&gx, &gy, &gz);    // deg/s
+  if (ax == 0 && ay == 0 && az == 0) return false;   // accel came back in suspend mode
+  a[0] = ax * G / 1000.0f;  a[1] = ay * G / 1000.0f;  a[2] = az * G / 1000.0f;
+  const float D2R = 0.017453292f;
+  w[0] = gx * D2R;  w[1] = gy * D2R;  w[2] = gz * D2R;
+  return true;
+}
+
+void quatFromUp(const float f[3]) {      // q that turns the measured "up" (body) onto world +z
+  float n = sqrtf(f[0]*f[0] + f[1]*f[1] + f[2]*f[2]);
+  float ux = f[0]/n, uy = f[1]/n, uz = f[2]/n;
+  // axis = u x z = (uy, -ux, 0), cos(angle) = uz
+  qw = 1 + uz;  qx = uy;  qy = -ux;  qz = 0;
+  if (qw < 1e-6f) { qw = 0; qx = 1; qy = 0; qz = 0; }   // upside down
+  n = sqrtf(qw*qw + qx*qx + qy*qy + qz*qz);
+  qw /= n; qx /= n; qy /= n; qz /= n;
+}
+
+void rotToWorld(const float v[3], float o[3]) {   // o = R(q) v
+  o[0] = (1 - 2*(qy*qy + qz*qz))*v[0] + 2*(qx*qy - qw*qz)*v[1] + 2*(qx*qz + qw*qy)*v[2];
+  o[1] = 2*(qx*qy + qw*qz)*v[0] + (1 - 2*(qx*qx + qz*qz))*v[1] + 2*(qy*qz - qw*qx)*v[2];
+  o[2] = 2*(qx*qz - qw*qy)*v[0] + 2*(qy*qz + qw*qx)*v[1] + (1 - 2*(qx*qx + qy*qy))*v[2];
+}
+
+// One 10 ms attitude step. Returns true if the accelerometer correction was used.
+bool attitudeStep(const float a[3], const float w[3]) {
+  float wx = w[0] - gbx, wy = w[1] - gby, wz = w[2] - gbz;
+  float an = sqrtf(a[0]*a[0] + a[1]*a[1] + a[2]*a[2]);
+  bool quiet = fabsf(an - G) < QUIET;
+  if (quiet) {
+    // estimated "up" in body = third row of R(q)
+    float vx = 2*(qx*qz - qw*qy), vy = 2*(qy*qz + qw*qx), vz = 1 - 2*(qx*qx + qy*qy);
+    float mx = a[0]/an, my = a[1]/an, mz = a[2]/an;          // measured "up"
+    wx += KP_ATT * (my*vz - mz*vy);                          // e = m x v
+    wy += KP_ATT * (mz*vx - mx*vz);
+    wz += KP_ATT * (mx*vy - my*vx);
   }
+  // q = q * exp(w dt / 2)  (small-angle form, then renormalise)
+  float hx = 0.5f*DT*wx, hy = 0.5f*DT*wy, hz = 0.5f*DT*wz;
+  float nw = qw - qx*hx - qy*hy - qz*hz;
+  float nx = qx + qw*hx + qy*hz - qz*hy;
+  float ny = qy + qw*hy + qz*hx - qx*hz;
+  float nz = qz + qw*hz + qx*hy - qy*hx;
+  float n = sqrtf(nw*nw + nx*nx + ny*ny + nz*nz);
+  qw = nw/n; qx = nx/n; qy = ny/n; qz = nz/n;
+  return quiet;
+}
+#endif
+
+void stage3Setup() {
+  // Don't give up: keep re-scanning every 2 s so wires can be fixed with the monitor open.
+  while (!haveBmp || !haveBmi) {
+    Serial.println("# Stage 3 needs both BMP390 and BMI088. Fix the wiring - retrying in 2 s...");
+    delay(2000);
+    scanI2C();
+    if (!haveBmp) setupBmp();
+    if (!haveBmi) setupBmi();
+  }
+#if TILT
+  Serial.println("# Keep the board still (any angle): measuring 'up' and gyro bias for 2 s...");
+  delay(1000);
+  // Quality gate: only accept a calibration where the gyro is clean and the board is still.
+  // A healthy BMI088 gyro has ~0.002 rad/s noise; a flaky I2C link shows up as zeros or big noise.
+  double sa[3], sg[3], sg2[3], sa2[3]; int n = 0, gZeros = 0;
+  bool good = false;
+  for (int attempt = 1; !good; attempt++) {
+    for (int k = 0; k < 3; k++) { sa[k] = sg[k] = sg2[k] = sa2[k] = 0; }
+    n = 0; gZeros = 0;
+    for (int i = 0; i < 200; i++) {
+      float acc[3], gyr[3];
+      if (readImu(acc, gyr)) {
+        if (gyr[0] == 0 && gyr[1] == 0 && gyr[2] == 0) gZeros++;
+        else {
+          for (int k = 0; k < 3; k++) {
+            sa[k] += acc[k]; sg[k] += gyr[k];
+            sa2[k] += (double)acc[k]*acc[k]; sg2[k] += (double)gyr[k]*gyr[k];
+          }
+          n++;
+        }
+      }
+      delay(10);
+    }
+    float gStd = 0, aStd = 0;
+    if (n > 1) for (int k = 0; k < 3; k++) {
+      gStd = fmaxf(gStd, sqrtf(fmaxf(0, sg2[k]/n - (sg[k]/n)*(sg[k]/n))));
+      aStd = fmaxf(aStd, sqrtf(fmaxf(0, sa2[k]/n - (sa[k]/n)*(sa[k]/n))));
+    }
+    good = (n >= 150 && gZeros <= 5 && gStd < 0.02f && aStd < 0.15f);
+    Serial.printf("# calibration try %d: %d good samples, %d gyro zeros, gyro noise %.4f rad/s (want <0.02), accel noise %.3f m/s^2 (want <0.15) -> %s\n",
+                  attempt, n, gZeros, gStd, aStd, good ? "OK" : "REJECTED");
+    if (!good) {
+      if (gZeros > 5 || gStd >= 0.02f)
+        Serial.println("#   gyro data is bad: unplug USB, re-seat the BMI088 wires (red/black/white 8/yellow 9), plug back in");
+      if (aStd >= 0.15f) Serial.println("#   board moved: keep it completely still");
+      bmiFlightConfig(); delay(500);
+    }
+  }
+  float f0[3] = {(float)(sa[0]/n), (float)(sa[1]/n), (float)(sa[2]/n)};
+  gbx = sg[0]/n;  gby = sg[1]/n;  gbz = sg[2]/n;
+  quatFromUp(f0);
+  accBias = sqrtf(f0[0]*f0[0] + f0[1]*f0[1] + f0[2]*f0[2]) - G;   // |a| at rest minus 1 g
+  float tilt0 = acosf(fminf(1, fmaxf(-1, 1 - 2*(qx*qx + qy*qy)))) * 57.29578f;
+
+  xTaskCreatePinnedToCore(baroTask, "baro", 4096, nullptr, 1, nullptr, 0);
+
+  Serial.printf("# STAGE3B accBias=%.6f Q_ACC=%.4f Q_BIAS=%.4f R_BARO=%.6f DT=%.3f KP_ATT=%.3f QUIET=%.3f\n",
+                accBias, Q_ACC, Q_BIAS, R_BARO, DT, KP_ATT, QUIET);
+  Serial.printf("# q0=%.8f,%.8f,%.8f,%.8f gyroBias=%.8f,%.8f,%.8f tilt0=%.2f\n",
+                qw, qx, qy, qz, gbx, gby, gbz, tilt0);
+  Serial.println("t_us,ax,ay,az,gx,gy,gz,baro_alt,tilt_deg,a_vert,quiet,kf_h,kf_v,kf_b,kf_sigma_h,loop_us");
+}
+#else
   Serial.println("# Keep the board flat and still: measuring accelerometer bias for 2 s...");
   delay(1000);
   double sum = 0; int n = 0;
@@ -395,17 +547,53 @@ void stage3Setup() {
   Serial.printf("# accBias=%.5f Q_ACC=%.4f Q_BIAS=%.4f R_BARO=%.6f DT=%.3f\n", accBias, Q_ACC, Q_BIAS, R_BARO, DT);
   Serial.println("t_us,accZ,baro_alt,kf_h,kf_v,kf_b,kf_sigma_h,loop_us");
 }
+#endif
 
 void loop() {
   static uint32_t next = micros();
   static uint32_t lastSeq = 0, maxLoop = 0, lastStatus = 0, samples = 0;
   static uint32_t accDrops = 0, lastWake = 0;
+  static uint32_t gyroDrops = 0, gyroZeroRun = 0;
 
   // Fixed 100 Hz: wait for the next 10 ms tick (busy-wait = microsecond timing)
   while ((int32_t)(micros() - next) < 0) { }
   uint32_t tStart = micros();
   next += 10000;
 
+#if TILT
+  float acc[3], gyr[3], fw[3] = {NAN, NAN, NAN};
+  float aVert = NAN;  bool quiet = false;
+  bool ok = readImu(acc, gyr);
+  if (!ok) {
+    accDrops++;
+    kfPredict(0.0f);                     // coast; attitude also coasts (no gyro step)
+    for (int k = 0; k < 3; k++) { acc[k] = NAN; gyr[k] = NAN; }
+    if (millis() - lastWake > 200) {
+      lastWake = millis();
+      bmiFlightConfig();
+      Serial.printf("# BMI088 accel dropped out (loose wire?) - woke it up again (%lu)\n",
+                    (unsigned long)accDrops);
+      next = micros() + 10000;
+    }
+  } else {
+    // Gyro dropout: a live gyro always has a little noise, so 10 samples in a row
+    // of exactly 0,0,0 (100 ms) means it has gone to sleep. Wake it up again.
+    if (gyr[0] == 0 && gyr[1] == 0 && gyr[2] == 0) gyroZeroRun++; else gyroZeroRun = 0;
+    if (gyroZeroRun >= 10 && millis() - lastWake > 200) {
+      lastWake = millis();
+      gyroDrops++;
+      bmiFlightConfig();
+      Serial.printf("# BMI088 gyro stuck at zero (loose wire?) - woke it up again (%lu)\n",
+                    (unsigned long)gyroDrops);
+      next = micros() + 10000;
+    }
+    quiet = attitudeStep(acc, gyr);
+    rotToWorld(acc, fw);                 // accelerometer reading in the world frame
+    aVert = fw[2] - G - accBias;         // true vertical acceleration
+    kfPredict(aVert);
+  }
+  float tiltDeg = acosf(fminf(1, fmaxf(-1, 1 - 2*(qx*qx + qy*qy)))) * 57.29578f;
+#else
   float accZ = readAccZ();
   if (isnan(accZ)) {
     // Accel dropped out: coast on the model (no accel input) and let the
@@ -422,6 +610,7 @@ void loop() {
   } else {
     kfPredict(accZ - accBias - G);
   }
+#endif
 
   float z = NAN;
   taskENTER_CRITICAL(&baroMux);
@@ -434,13 +623,24 @@ void loop() {
   if (loopUs > maxLoop) maxLoop = loopUs;
   samples++;
 
+#if TILT
+  Serial.printf("%lu,%.5f,%.5f,%.5f,%.6f,%.6f,%.6f,%.4f,%.3f,%.5f,%d,%.4f,%.4f,%.4f,%.4f,%lu\n",
+                (unsigned long)tStart, acc[0], acc[1], acc[2], gyr[0], gyr[1], gyr[2], z,
+                tiltDeg, aVert, quiet ? 1 : 0, kh, kv, kb, sqrtf(P[0][0]), (unsigned long)loopUs);
+#else
   Serial.printf("%lu,%.5f,%.4f,%.4f,%.4f,%.4f,%.4f,%lu\n",
                 (unsigned long)tStart, accZ, z, kh, kv, kb, sqrtf(P[0][0]), (unsigned long)loopUs);
+#endif
 
   if (millis() - lastStatus > 10000) {
     lastStatus = millis();
+#if TILT
+    Serial.printf("# status: %lu samples, worst loop %lu us of 10000 us budget, %lu accel dropouts, %lu gyro dropouts\n",
+                  (unsigned long)samples, (unsigned long)maxLoop, (unsigned long)accDrops, (unsigned long)gyroDrops);
+#else
     Serial.printf("# status: %lu samples, worst loop %lu us of 10000 us budget, %lu accel dropouts\n",
                   (unsigned long)samples, (unsigned long)maxLoop, (unsigned long)accDrops);
+#endif
   }
 }
 #endif
