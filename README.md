@@ -162,6 +162,33 @@ Test: board on the floor, lifted onto a table (~0.85 m), left still.
 
 ![Stage 3](stage3_kf.png)
 
+### Hardware stage 3b: tilt-compensated Kalman filter on the ESP32
+
+Stage 3 assumed the board's Z axis always points up. Tilt it and part of gravity leaks into the "vertical" acceleration, so the altitude estimate runs away. Stage 3b fixes this with an attitude estimate:
+
+- **Attitude:** a quaternion is started from the measured "up" direction and the gyro bias is averaged over 2 s. Gyro rates are integrated at 100 Hz, with a Mahony-style accelerometer correction (Kp = 0.5) applied only when |a| ≈ g (the board isn't accelerating).
+- **True vertical acceleration:** the accelerometer reading is rotated into the world frame: `a_vert = (R·a)_z − g − bias`.
+- **Kalman filter:** the same 3-state filter as stage 3, [height, velocity, accel bias], with BMP390 updates from a FreeRTOS task on core 0.
+- **Calibration quality gate:** the filter only starts logging once the gyro noise is below 0.02 rad/s, there are no stuck-at-zero gyro readings, and the board is still.
+- **Fault recovery:** accelerometer dropouts (reads 0,0,0) and gyro dropouts (exactly 0,0,0 for 100 ms) are detected, the filter coasts through them, and the BMI088 is re-initialised.
+
+**Test:** 58 s on the bench with the board taped to a book: flat, tilted ~30°, flat, tilted ~60°, flat.
+
+| Check | Result |
+|---|---|
+| Port check (ESP32 float vs MATLAB double, same inputs) | tilt 0.0008°, altitude 0.07 mm, velocity 0.14 mm/s |
+| Max altitude error vs smoothed baro, old Z-up filter → new | **0.95 m → 0.24 m** |
+| RMS velocity (board still, should be 0), old → new | **0.63 m/s → 0.12 m/s** |
+| Max tilt handled | 61° |
+| Accel correction active | 97% of the time |
+| Work per 10 ms tick | median 0.92 ms |
+
+![Stage 3b](stage3b_tilt.png)
+
+**Known issue:** the BMI088 is connected with jumper wires, which caused intermittent I2C failures (the gyro read zero in about 20% of samples). The filter rode through these, but each re-initialisation stalls the loop for up to 14 ms. Before flight, the sensors move to soldered or locking connectors.
+
+Files: `firmware/src/main.cpp` (build with `-D STAGE=3 -D TILT=1`), `analyze_stage3b.m`, `stage3b.log`, `stage3b_tilt.png`.
+
 ## Results gallery
 
 **Phase 2: Kalman filter**
